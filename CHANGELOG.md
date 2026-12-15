@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0
+
+### Added
+- Show the latest explicit recall's provider, model, outcome, and reported token usage with `/trainer usage`, without storing prompt or reply text or making another model call.
+
 ## 0.10.0
 
 ### Added

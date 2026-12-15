@@ -14,6 +14,7 @@ Start a **new OMP process** after installation to load this release. Trainer is 
 - `/trainer status` — show the loaded version, session enabled state, global verbosity, and latest hint or recall outcome.
 - `/trainer demo` — immediately show a clearly labelled preview through the real footer card, without model inference.
 - `/trainer recall <request>` — find one relevant registered skill or command without executing the request.
+- `/trainer usage` — show the latest recall's outcome and reported input, output, and cache tokens without making a model call.
 - `/trainer verbosity` — report the shared verbosity setting.
 - `/trainer verbosity up` — select verbose coaching across all projects and running terminals in this OMP profile.
 - `/trainer verbosity down` — select quiet coaching everywhere in this profile.
@@ -110,6 +111,8 @@ Only the session enabled flag is appended as Trainer state metadata. The shared 
 OMP normally includes conversation history in an ephemeral turn. While the exact recall prompt is pending, Trainer's supported context transform supplies only that bounded prompt as conversation messages. Primary turns and unrelated side requests retain their history. Codex ephemeral turns reject output-token caps, so recall preserves the current route and relies on the context/time bounds and the host's default reply bound.
 
 New human input cancels pending recall before showing its new feature card. Disable/reset, session changes, shutdown, and explicit display-changing controls also cancel pending recall. A late result cannot overwrite a newer hint.
+
+`/trainer usage` shows which provider and model handled the latest recall and lists each attempt OMP reported. Attempts not exposed by OMP or the provider are not counted; missing counts are unknown, not zero. On cancellation, any counts already reported remain visible. Usage reporting requires OMP 19.5.0 or later. Trainer keeps the report in memory until the next recall or session change; it does not journal prompt text, replies, tool payloads, or provider error details.
 
 If you still see no output, `/trainer status` reports the loaded version, on/off setting, global detail level, and latest presentation or recall outcome. `/trainer demo` checks the renderer, not automatic prompt coverage. An invalid global setting is shown as an availability diagnostic in the same location rather than unexplained silence.
 

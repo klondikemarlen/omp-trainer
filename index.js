@@ -9,6 +9,20 @@ import { shortcutCapabilities } from "./lib/shortcut-capabilities.js"
 const HINT_STATUS_PREFIX = "zz-omp-trainer.hint."
 const STATE_TYPE = "omp-trainer.state"
 
+const USAGE_COUNTERS = ["input", "output", "cacheRead", "cacheWrite"]
+
+function recallUsageReport(report) {
+  if (!report) return "Trainer recall usage: no recall in this session."
+
+  const lines = [`Trainer recall usage (${report.outcome}): ${report.route}`]
+  for (const [index, attempt] of report.attempts.entries()) {
+    const [input, output, cacheRead, cacheWrite] = attempt.counters
+    lines.push(`Attempt ${index + 1} (${attempt.route}): input ${input}, output ${output}, cache read ${cacheRead}, cache write ${cacheWrite} tokens.`)
+  }
+  if (!report.attempts.length) lines.push("Usage unavailable (unknown, not zero).")
+  return lines.join("\n")
+}
+
 function textContent(content) {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
@@ -21,6 +35,7 @@ export function trainer(pi) {
   let enabled = process.env.OMP_TRAINER_ENABLED !== "0"
   let lastStatus = "Waiting for a user prompt"
   let pending
+  let latestRecallUsage
   let generation = 0
   let previousCapabilityId
   let visibleHint
@@ -61,7 +76,10 @@ export function trainer(pi) {
 
   function cancelRequest() {
     generation++
-    pending?.controller.abort()
+    if (pending) {
+      pending.usage.outcome = "cancelled"
+      pending.controller.abort()
+    }
     pending = undefined
   }
 
@@ -86,6 +104,7 @@ export function trainer(pi) {
       if (typeof entry.data?.enabled === "boolean") enabled = entry.data.enabled
     }
     previousCapabilityId = undefined
+    latestRecallUsage = undefined
     lastStatus = "Waiting for a user prompt"
   }
 
@@ -102,23 +121,42 @@ export function trainer(pi) {
     const expectedGeneration = generation
     const sessionId = ctx.sessionManager.getSessionId()
     const controller = new AbortController()
-    const request = { controller, promptText }
+    const model = ctx.model
+    const usage = {
+      outcome: "pending",
+      route: model ? `${model.provider}/${model.id}` : "unknown model",
+      attempts: [],
+    }
+    latestRecallUsage = usage
+    const request = { controller, promptText, usage }
     pending = request
     const deadline = ctx.setTimeout(() => controller.abort(), 45_000)
     try {
       const { replyText } = await ctx.runEphemeralTurn({
         promptText,
         tools: false,
+        onUsage(message) {
+          // Error messages can carry synthetic zeroes when the provider did not report usage.
+          const counters = USAGE_COUNTERS.map(key => message.usage?.[key])
+          const isUnreportedError = ["aborted", "error"].includes(message.stopReason) &&
+            !counters.some(value => value > 0)
+          usage.attempts.push({
+            route: `${message.provider}/${message.model}`,
+            counters: counters.map(value => !isUnreportedError && Number.isSafeInteger(value) && value >= 0 ? value : "unknown"),
+          })
+        },
         // Codex rejects output caps here; preserve the current route and bound time/context instead.
         maxContextBytes: 128_000,
         signal: controller.signal,
       })
+      usage.outcome = controller.signal.aborted ? "cancelled" : "completed"
       if (generation !== expectedGeneration || !canRequest(ctx)) return
       if (ctx.sessionManager.getSessionId() !== sessionId) return
       if (controller.signal.aborted) throw new Error("recall timed out")
 
       return replyText
     } catch (error) {
+      usage.outcome = controller.signal.aborted ? "cancelled" : "failed"
       if (generation !== expectedGeneration) return
 
       throw error
@@ -207,13 +245,18 @@ export function trainer(pi) {
   }
 
   pi.registerCommand("trainer", {
-    description: "Startup and per-prompt feature hints and model-assisted recall: on, off, verbosity, status, demo, recall",
-    getArgumentCompletions: prefix => ["on", "off", "verbosity", "verbosity up", "verbosity down", "status", "demo", "recall"].filter(value => value.startsWith(prefix)).map(value => ({ value, label: value })),
+    description: "Startup and per-prompt feature hints and model-assisted recall: on, off, verbosity, status, demo, recall, usage",
+    getArgumentCompletions: prefix => ["on", "off", "verbosity", "verbosity up", "verbosity down", "status", "demo", "recall", "usage"].filter(value => value.startsWith(prefix)).map(value => ({ value, label: value })),
     handler: async (args, ctx) => {
       const input = args.trim() || "status"
       const [action, request = ""] = input.split(/\s+(.*)/s)
       if (action === "recall") {
         await recall(ctx, request)
+        return
+      }
+
+      if (input === "usage") {
+        ctx.ui.notify(recallUsageReport(latestRecallUsage), "info")
         return
       }
 
@@ -246,7 +289,7 @@ export function trainer(pi) {
       }
 
       if (input !== action || !["status", "on", "off"].includes(action)) {
-        ctx.ui.notify("Usage: /trainer on|off|verbosity [up|down]|status|demo|recall <request>", "info")
+        ctx.ui.notify("Usage: /trainer on|off|verbosity [up|down]|status|demo|recall <request>|usage", "info")
         return
       }
       if (action !== "status") {
@@ -264,7 +307,7 @@ export function trainer(pi) {
 
       try {
         const verbosity = readVerbosity(agentDir(ctx))
-        ctx.ui.notify(`Trainer 0.10.0: ${state}. ${lastStatus}. Global verbosity: ${verbosity}. Use /trainer verbosity up|down for detailed or compact hints across terminals in this OMP profile. Automatic hints are model-free; only explicit recall uses a bounded, tool-free turn on the current model.`, "info")
+        ctx.ui.notify(`Trainer 0.11.0: ${state}. ${lastStatus}. Global verbosity: ${verbosity}. Use /trainer verbosity up|down for detailed or compact hints across terminals in this OMP profile. Automatic hints are model-free; only explicit recall uses a bounded, tool-free turn on the current model.`, "info")
       } catch (error) {
         ctx.ui.notify(`Trainer ${state}. Global verbosity unavailable: ${String(error?.message ?? error).slice(0, 300)}`, "warning")
       }
