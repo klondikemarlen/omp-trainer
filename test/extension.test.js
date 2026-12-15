@@ -418,6 +418,83 @@ test("when new user input arrives during recall, the late recall result cannot o
   assert.match(host.hint()?.[1] ?? "", /Related feature: command: \/plan/)
 })
 
+test("when recall reports multiple attempts, usage lists each attempt once and excludes payloads", async () => {
+  // Arrange
+  const inference = test.mock.fn(async ({ onUsage }) => {
+    onUsage({
+      provider: "example",
+      model: "test-model",
+      stopReason: "error",
+      errorMessage: "private provider payload",
+      usage: { input: 18, output: 0, cacheRead: 2, cacheWrite: 0 },
+    })
+    onUsage({
+      provider: "example",
+      model: "test-model",
+      content: [{ type: "text", text: "private reply" }],
+      usage: { input: 19, output: 6, cacheRead: 0 },
+    })
+    return { replyText: "{}" }
+  })
+  const host = runtime(inference)
+  host.ctx.model = { provider: "example", id: "test-model" }
+  const command = host.commands.get("trainer")
+  // Act
+  await command.handler("recall private user request", host.ctx)
+  await command.handler("usage", host.ctx)
+  // Assert
+  assert.equal(inference.mock.callCount(), 1)
+  assert.equal(host.notifications.at(-1), [
+    "Trainer recall usage (completed): example/test-model",
+    "Attempt 1 (example/test-model): input 18, output 0, cache read 2, cache write 0 tokens.",
+    "Attempt 2 (example/test-model): input 19, output 6, cache read 0, cache write unknown tokens.",
+  ].join("\n"))
+})
+
+test("when recall is cancelled, usage distinguishes billed tokens from unreported cancellation", async () => {
+  // Arrange
+  const host = runtime(({ onUsage, signal }) => new Promise((_, reject) => {
+    signal.addEventListener("abort", () => {
+      onUsage({ provider: "example", model: "test-model", stopReason: "error", usage: { input: 9 } })
+      onUsage({
+        provider: "example",
+        model: "test-model",
+        stopReason: "aborted",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      })
+      reject(signal.reason)
+    }, { once: true })
+  }))
+  host.ctx.model = { provider: "example", id: "test-model" }
+  const command = host.commands.get("trainer")
+  const recalling = command.handler("recall Show verification status.", host.ctx)
+  // Act
+  await host.input("Plan the requested work.")
+  await recalling
+  await command.handler("usage", host.ctx)
+  // Assert
+  assert.equal(host.notifications.at(-1), [
+    "Trainer recall usage (cancelled): example/test-model",
+    "Attempt 1 (example/test-model): input 9, output unknown, cache read unknown, cache write unknown tokens.",
+    "Attempt 2 (example/test-model): input unknown, output unknown, cache read unknown, cache write unknown tokens.",
+  ].join("\n"))
+})
+
+test("when startup, passive hints, demo and usage run without a recall, no inference is requested", async () => {
+  // Arrange
+  const inference = test.mock.fn()
+  const host = runtime(inference)
+  const command = host.commands.get("trainer")
+  // Act
+  await host.emit("session_start")
+  await host.input("Show verification status.")
+  await command.handler("demo", host.ctx)
+  await command.handler("usage", host.ctx)
+  // Assert
+  assert.equal(inference.mock.callCount(), 0)
+  assert.equal(host.notifications.at(-1), "Trainer recall usage: no recall in this session.")
+})
+
 test("when explicit recall is used while passive hints are disabled, it does not enable the session", async () => {
   // Arrange
   const host = runtime(async () => ({ replyText: JSON.stringify({ capabilityId: "command:verifier", reason: "Inspect verification status.", preservesIntent: true }) }))
